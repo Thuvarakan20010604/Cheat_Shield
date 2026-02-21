@@ -22,13 +22,13 @@ class ExamAgent:
         self.state = load_state()
 
     def run_cycle(self) -> None:
-        # 1) Ensure registered (best-effort)
+        # 1) Ensure registered (best effort)
         try:
             self.state = ensure_registered(self.config, self.state)
         except Exception as e:
             logging.warning("Registration failed (retrying): %s", e)
 
-        # 2) Poll server (best-effort)
+        # 2) Poll server (best effort)
         server_time = None
         try:
             session = make_session()
@@ -40,22 +40,29 @@ class ExamAgent:
 
             resp = poll_policy(session, self.config.server_base_url, payload)
             server_time = resp.get("serverTime")
+
             if server_time is not None:
                 self.state["lastServerTime"] = int(server_time)
 
-            if resp.get("active"):
-                raw_policy = resp.get("policy", {}) or {}
+            # ✅ IMPORTANT FIX:
+            # Only parse policy if it is actually present & non-empty
+            raw_policy = resp.get("policy")
+
+            if raw_policy:
                 policy = ExamPolicy(**raw_policy)
                 validate_policy(policy)
 
-                self.state["lastPolicyVersion"] = policy.version
+                self.state["lastPolicyVersion"] = int(policy.version)
                 self.state["lastPolicy"] = raw_policy
 
                 logging.info(
                     "POLICY RECEIVED ✅ id=%s version=%s serverTime=%s",
-                    policy.policyId, policy.version, server_time
+                    policy.policyId,
+                    policy.version,
+                    server_time,
                 )
             else:
+                # No policy returned (either upToDate or no policy active)
                 if resp.get("upToDate"):
                     logging.info("No new policy (up-to-date). serverTime=%s", server_time)
                 else:
@@ -64,8 +71,7 @@ class ExamAgent:
         except Exception as e:
             logging.warning("Polling failed (retrying): %s", e)
 
-        # 3) Enforce using cached policy even if server is down
-        # Use server time if available, else local time
+        # 3) Enforce using cached policy (works even if server is down)
         now = None
         if server_time is not None:
             now = int(server_time)
@@ -77,19 +83,19 @@ class ExamAgent:
         raw_last_policy = self.state.get("lastPolicy")
         dry_run = bool(self.state.get("firewallDryRun", True))
 
-        if raw_last_policy:
-            try:
+        try:
+            if raw_last_policy:
                 policy = ExamPolicy(**raw_last_policy)
                 validate_policy(policy)
 
                 should_lock = is_policy_active(int(now), policy)
 
                 if should_lock:
-                    # Re-apply every cycle (idempotent + self-healing)
                     if not self.state.get("locked"):
                         logging.info("LOCK 🔒 policyId=%s dryRun=%s", policy.policyId, dry_run)
                     self.state["locked"] = True
 
+                    # self-healing: apply every cycle while active
                     apply_lock(
                         allowed_ips=policy.allowedIPs,
                         server_ip=policy.serverIP,
@@ -101,20 +107,17 @@ class ExamAgent:
                         logging.info("UNLOCK 🔓 policyId=%s dryRun=%s", policy.policyId, dry_run)
                         self.state["locked"] = False
                         apply_unlock(dry_run=dry_run)
-
-            except Exception as e:
-                logging.error("Policy evaluation/enforcement error: %s", e)
-        else:
-            # No cached policy -> ensure unlocked
-            if self.state.get("locked"):
-                logging.info("UNLOCK (no policy) 🔓 dryRun=%s", dry_run)
-                self.state["locked"] = False
-                try:
+            else:
+                # No cached policy => ensure unlocked
+                if self.state.get("locked"):
+                    logging.info("UNLOCK (no policy) 🔓 dryRun=%s", dry_run)
+                    self.state["locked"] = False
                     apply_unlock(dry_run=dry_run)
-                except Exception as e:
-                    logging.error("Unlock error: %s", e)
 
-        # 4) Heartbeat & persist
+        except Exception as e:
+            logging.error("Policy evaluation/enforcement error: %s", e)
+
+        # 4) Persist heartbeat
         self.state["lastSeenAt"] = unix_now()
         self.state["lastError"] = None
         save_state(self.state)

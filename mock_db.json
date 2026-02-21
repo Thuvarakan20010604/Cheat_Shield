@@ -6,5 +6,13 @@
     "os": "Windows",
     "clientVersion": "1.0.0",
     "groupId": "TEST"
+  },
+  "9252ae0e179345ba9d9bc344176778fbb7e1887187b213a5d987bce75ab41942": {
+    "deviceKey": "KH9VjSAQ0I-YreqWyX7pOVR6UghaumhC4-EdOH7IaE0",
+    "registeredAt": 1770723289,
+    "hostname": "",
+    "os": "Windows",
+    "clientVersion": "1.0.0",
+    "groupId": "TEST"
   }
 }
